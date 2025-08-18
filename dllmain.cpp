@@ -98,13 +98,6 @@ BOOL WINAPI HookedGetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVEL
     return TrueGetFileAttributesExW(lpFileName, fInfoLevelId, lpFileInformation);
 }
 
-HWND WINAPI HookedCreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle, int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam) {
-    HWND hwnd = TrueCreateWindowExW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam);
-    if (hwnd && wTitle.length() > 0) {
-        TrueSetWindowTextW(hwnd, wTitle.c_str());
-    }
-    return hwnd;
-}
 std::wstring wstr_replace(std::wstring input, std::wstring pattern, std::wstring new_content) {
     auto loc = input.find(pattern, 0);
     auto len = pattern.length();
@@ -115,6 +108,16 @@ std::wstring wstr_replace(std::wstring input, std::wstring pattern, std::wstring
         else break;
     }
     return input;
+}
+
+HWND WINAPI HookedCreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle, int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam) {
+    if (lpWindowName) {
+        std::wstring tmp(lpWindowName);
+        tmp = wstr_replace(tmp, L"おにいちゃんコンティニュー！", wTitle);
+        lpWindowName = tmp.c_str();
+        return TrueCreateWindowExW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam);
+    }
+    return TrueCreateWindowExW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam);
 }
 
 BOOL WINAPI HookedSetWindowTextW(HWND hWnd, LPCWSTR lpString) {
