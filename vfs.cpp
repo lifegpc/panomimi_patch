@@ -6,32 +6,71 @@
 #include "time_util.h"
 #include "memfile.h"
 
-DWORD mapZipError(zip_file_t* file) {
-    auto error = zip_file_get_error(file);
-    if (error) {
-        switch (error->zip_err) {
-        case ZIP_ER_EOF:
-            return ERROR_HANDLE_EOF;
-        case ZIP_ER_INVAL:
-            return ERROR_INVALID_PARAMETER;
-        case ZIP_ER_SEEK:
-            return ERROR_SEEK;
-        case ZIP_ER_READ:
-            return ERROR_READ_FAULT;
-        case ZIP_ER_CRC:
-            return ERROR_CRC;
-        case ZIP_ER_ZIPCLOSED:
-            return ERROR_INVALID_HANDLE;
-        case ZIP_ER_NOENT:
-            return ERROR_FILE_NOT_FOUND;
-        case ZIP_ER_EXISTS:
-            return ERROR_FILE_EXISTS;
-        case ZIP_ER_OPEN:
-            return ERROR_OPEN_FAILED;
-        }
+class InMemReadStream : public ReadStream {
+public:
+    InMemReadStream(LPVOID data, size_t len) : data(data), len(len), pos(0) {}
+
+    virtual size_t read(uint8_t* buf, size_t size) override {
+        if (pos >= len) return 0;
+
+        size_t remaining = len - pos;
+        size_t to_read = remaining < size ? remaining : size;
+
+        memcpy(buf, (const char*)data + pos, to_read);
+        pos += to_read;
+
+        return to_read;
     }
-    return ERROR_INVALID_HANDLE;
-}
+
+    virtual bool seek(int64_t offset, int whence) override {
+        int64_t new_pos;
+        switch (whence) {
+        case SEEK_SET:
+            new_pos = offset;
+            break;
+        case SEEK_CUR:
+            new_pos = pos + offset;
+            break;
+        case SEEK_END:
+            new_pos = len + offset;
+            break;
+        default:
+            return false;
+        }
+
+        if (new_pos < 0 || new_pos >(int64_t)len) {
+            return false;
+        }
+
+        pos = (size_t)new_pos;
+        return true;
+    }
+
+    virtual int64_t tell() override {
+        return (int64_t)pos;
+    }
+
+    virtual bool seekable() override {
+        return true;
+    }
+
+    virtual bool eof() override {
+        return pos >= len;
+    }
+
+    virtual bool error() override {
+        return false;
+    }
+
+    virtual bool close() override {
+        return true;
+    }
+
+private:
+    LPVOID data;
+    size_t len;
+    size_t pos = 0;
+};
 
 VFS::VFS() {
     WCHAR exePath[MAX_PATH];
@@ -49,29 +88,25 @@ VFS::VFS() {
 
 VFS::~VFS() {
     for (auto file : handles) {
-        zip_fclose((zip_file_t*)file.first);
+        Xp3File* f = (Xp3File*)file.first;
+        f->close();
+        delete f;
     }
-    for (auto archive : archives) {
-        zip_close(archive);
+    for (auto archive: archives) {
+        delete archive;
     }
 }
 
 bool VFS::AddArchive(std::string path, bool inMem) {
-    zip_t* archive = zip_open(path.c_str(), ZIP_RDONLY, nullptr);
-    if (!archive) return false;
+    auto archive = new Xp3Archive(path.c_str());
+    if (!archive->ReadIndex()) {
+        delete archive;
+        return false;
+    }
     archives.push_front(archive);
-    auto len = zip_get_num_entries(archive, 0);
-    for (zip_int64_t i = 0; i < len; i++) {
-        struct zip_stat st;
-        zip_stat_init(&st);
-        zip_stat_index(archive, i, 0, &st);
-        // Skip directories/folders (directory entries usually end with a '/')
-        if (st.name[strlen(st.name) - 1] == '/') {
-            continue;
-        }
-        std::string name = st.name;
-        name = str_util::str_replace(name, "/", "\\");
-        files[name] = st;
+    for (auto entry: archive->files) {
+        auto name = str_util::str_replace(entry.filename, "/", "\\");
+        files[name] = entry;
     }
     if (inMem) {
         inMemArchives.insert(archive);
@@ -88,25 +123,18 @@ bool VFS::AddArchiveFromResource(HMODULE hModule, int resourceID, bool inMem) {
     if (!lpResData) return false;
     DWORD dwSize = SizeofResource(hModule, hResInfo);
     if (!dwSize) return false;
-    auto re = zip_source_buffer_create(lpResData, dwSize, 0, nullptr);
-    if (!re) {
+    auto re = new InMemReadStream(lpResData, dwSize);
+    auto archive = new Xp3Archive(re);
+    if (!archive->ReadIndex()) {
+        delete archive;
         return false;
     }
-    zip_t* archive = zip_open_from_source(re, ZIP_RDONLY, nullptr);
-    if (!archive) return false;
     archives.push_front(archive);
-    auto len = zip_get_num_entries(archive, 0);
-    for (zip_int64_t i = 0; i < len; i++) {
-        struct zip_stat st;
-        zip_stat_init(&st);
-        zip_stat_index(archive, i, 0, &st);
-        // Skip directories/folders (directory entries usually end with a '/')
-        if (st.name[strlen(st.name) - 1] == '/') {
-            continue;
-        }
-        std::string name = st.name;
-        name = str_util::str_replace(name, "/", "\\");
-        files[name] = st;
+    auto len = archive->files.size();
+    for (size_t i = 0; i < len; i++) {
+        auto entry = archive->files[i];
+        auto name = str_util::str_replace(entry.filename, "/", "\\");
+        files[name] = entry;
     }
     if (inMem) {
         inMemArchives.insert(archive);
@@ -170,34 +198,36 @@ HANDLE VFS::CreateFileW(std::wstring path) {
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
     }
-    str = (*c).first;
-    str = str_util::str_replace(str, "\\", "/");
-    zip_t* archive = nullptr;
-    zip_uint64_t index = 0;
+    Xp3Archive* archive = nullptr;
+    FileEntry index = (*c).second;
     for (auto a : archives) {
-        if (zip_name_locate(a, str.c_str(), 0) != -1) {
-            archive = a;
-            break;
+        for (auto& entry: a->files) {
+            if (entry.filename == index.filename) {
+                archive = a;
+                index = entry;
+                break;
+            }
         }
     }
     if (!archive) {
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
     }
-    index = zip_name_locate(archive, str.c_str(), 0);
-    zip_file_t* file = zip_fopen_index(archive, index, 0);
+    Xp3File* file = archive->OpenFile(index);
     if (IsInMemArchive(archive)) {
-        auto& stat = (*c).second;
-        auto size = stat.size;
-        char* mem = new char[size];
-        zip_int64_t n = zip_fread(file, mem, size);
-        if (n == -1) {
-            SetLastError(mapZipError(file));
-            zip_fclose(file);
+        auto size = index.original_size;
+        uint8_t* mem = new uint8_t[size];
+        bool ok = file->readall(mem, size);
+        if (!ok) {
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            delete[] mem;
+            file->close();
+            delete file;
             return INVALID_HANDLE_VALUE;
         }
-        zip_fclose(file);
-        auto memfile = new_memfile(mem, size);
+        file->close();
+        delete file;
+        auto memfile = new_memfile((const char*)mem, size);
         delete[] mem;
         if (!memfile) {
             SetLastError(ERROR_OUTOFMEMORY);
@@ -232,10 +262,10 @@ bool VFS::ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, LP
         }
         return true;
     }
-    zip_file_t* file = (zip_file_t*)hFile;
-    zip_int64_t n = zip_fread(file, lpBuffer, nNumberOfBytesToRead);
-    if (n == -1) {
-        SetLastError(mapZipError(file));
+    Xp3File* file = (Xp3File*)hFile;
+    size_t n = file->read((uint8_t*)lpBuffer, nNumberOfBytesToRead);
+    if (n == 0) {
+        SetLastError(file->eof() ? ERROR_HANDLE_EOF : ERROR_HANDLE_NO_LONGER_VALID);
         return false;
     }
     if (lpNumberOfBytesRead) {
@@ -255,8 +285,10 @@ void VFS::CloseHandle(HANDLE hFile) {
         inMemHandles.erase(hFile);
         return;
     }
-    zip_fclose((zip_file_t*)hFile);
+    Xp3File* file = (Xp3File*)hFile;
+    file->close();
     handles.erase(hFile);
+    delete file;
 }
 
 DWORD VFS::GetFileSize(HANDLE hFile, LPDWORD lpFileSizeHigh) {
@@ -270,7 +302,7 @@ DWORD VFS::GetFileSize(HANDLE hFile, LPDWORD lpFileSizeHigh) {
     }
     auto data = *f;
     auto name = data.second;
-    auto size = files[name].size;
+    auto size = files[name].original_size;
     if (lpFileSizeHigh) {
         *lpFileSizeHigh = size >> 32;
     }
@@ -288,7 +320,7 @@ BOOL VFS::GetFileSizeEx(HANDLE hFile, PLARGE_INTEGER lpFileSize) {
     }
     auto data = *f;
     auto name = data.second;
-    auto size = files[name].size;
+    auto size = files[name].original_size;
     lpFileSize->QuadPart = size;
     return TRUE;
 }
@@ -323,23 +355,23 @@ DWORD VFS::SetFilePointer(HANDLE hFile, LONG lDistanceToMove, PLONG lpDistanceTo
         }
         return n;
     }
-    zip_file_t* file = (zip_file_t*)hFile;
+    Xp3File* file = (Xp3File*)hFile;
     if (!file) {
         SetLastError(ERROR_INVALID_HANDLE);
         return INVALID_SET_FILE_POINTER;
     }
-    zip_int64_t offset = lDistanceToMove;
+    int64_t offset = lDistanceToMove;
     if (lpDistanceToMoveHigh) {
-        offset |= ((zip_int64_t)*lpDistanceToMoveHigh) << 32;
+        offset |= ((int64_t)*lpDistanceToMoveHigh) << 32;
     }
-    zip_int8_t code = zip_fseek(file, offset, dwMoveMethod);
-    if (code == -1) {
-        SetLastError(mapZipError(file));
+    auto code = file->seek(offset, dwMoveMethod);
+    if (!code) {
+        SetLastError(ERROR_INVALID_ACCESS);
         return INVALID_SET_FILE_POINTER;
     }
-    zip_int64_t n = zip_ftell(file);
+    auto n = file->tell();
     if (n == -1) {
-        SetLastError(mapZipError(file));
+        SetLastError(ERROR_INVALID_ACCESS);
         return INVALID_SET_FILE_POINTER;
     }
     if (lpDistanceToMoveHigh) {
@@ -359,13 +391,13 @@ BOOL VFS::SetFilePointerEx(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_
             SetLastError(ERROR_INVALID_HANDLE);
             return FALSE;
         }
-        zip_int64_t offset = liDistanceToMove.QuadPart;
+        int64_t offset = liDistanceToMove.QuadPart;
         int code = memfile_seek(file, offset, dwMoveMethod);
         if (code == -1) {
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
         }
-        zip_int64_t n = memfile_tell(file);
+        int64_t n = memfile_tell(file);
         if (n == -1) {
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
@@ -375,20 +407,20 @@ BOOL VFS::SetFilePointerEx(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_
         }
         return TRUE;
     }
-    zip_file_t* file = (zip_file_t*)hFile;
+    Xp3File* file = (Xp3File*)hFile;
     if (!file) {
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    zip_int64_t offset = liDistanceToMove.QuadPart;
-    zip_int8_t code = zip_fseek(file, offset, dwMoveMethod);
-    if (code == -1) {
-        SetLastError(mapZipError(file));
+    int64_t offset = liDistanceToMove.QuadPart;
+    auto code = file->seek(offset, dwMoveMethod);
+    if (!code) {
+        SetLastError(ERROR_INVALID_ACCESS);
         return FALSE;
     }
-    zip_int64_t n = zip_ftell(file);
+    auto n = file->tell();
     if (n == -1) {
-        SetLastError(mapZipError(file));
+        SetLastError(ERROR_INVALID_ACCESS);
         return FALSE;
     }
     if (lpNewFilePointer) {
@@ -424,18 +456,17 @@ BOOL VFS::GetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVELS fInfoL
         }
         WIN32_FILE_ATTRIBUTE_DATA data;
         data.dwFileAttributes = FILE_ATTRIBUTE_READONLY;
-        time_util::time_t_to_file_time(st.mtime, &data.ftLastWriteTime);
         data.ftCreationTime = data.ftLastWriteTime;
         data.ftLastAccessTime = data.ftLastWriteTime;
-        data.nFileSizeHigh = st.size >> 32;
-        data.nFileSizeLow = st.size & 0xFFFFFFFF;
+        data.nFileSizeHigh = st.original_size >> 32;
+        data.nFileSizeLow = st.original_size & 0xFFFFFFFF;
         memcpy(lpFileInformation, &data, sizeof(data));
         return TRUE;
     }
     return FALSE;
 }
 
-bool VFS::IsInMemArchive(zip_t* archive) {
+bool VFS::IsInMemArchive(Xp3Archive* archive) {
     return inMemArchives.find(archive) != inMemArchives.end();
 }
 

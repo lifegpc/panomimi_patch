@@ -127,7 +127,7 @@ BOOL WINAPI HookedSetWindowTextW(HWND hWnd, LPCWSTR lpString) {
 }
 
 void Attach() {
-    vfs.AddArchiveWithErrorMsg(VFSNAME, true);
+    vfs.AddArchiveWithErrorMsg(VFSNAME);
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
     DetourAttach(&TrueCreateFileW, HookedCreateFileW);

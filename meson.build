@@ -2,19 +2,19 @@ project('おにいちゃんコンティニュー_r1', default_options : ['cpp_st
 add_languages('c', 'cpp', required: true)
 
 zlib = subproject('zlib', required: true)
-libzip = subproject('libzip', required: true)
 utils = subproject('utils', required: true)
 detours = subproject('detours', required: true)
+xp3vfs = subproject('xp3vfs', required: true, default_options : ['zstd=false'])
 
 zlib_dep = zlib.get_variable('zlib_dep')
-libzip_dep = libzip.get_variable('libzip_dep')
 utils_dep = utils.get_variable('utils_dep')
 detours_dep = detours.get_variable('detours_dep')
+xp3vfs_dep = xp3vfs.get_variable('xp3vfs_dep')
 
 deps = [
     zlib_dep,
-    libzip_dep,
     utils_dep,
+    xp3vfs_dep,
     detours_dep,
 ]
 
@@ -31,8 +31,8 @@ winres = windows.compile_resources('winres.rc')
 
 shared_library('おにいちゃんコンティニュー_r1',
     files(['dllmain.cpp', 'vfs.hpp', 'vfs.cpp']),
-    c_args: ['-DVFSNAME="おにいちゃんコンティニュー_r1.dat"'],
-    cpp_args: ['-DVFSNAME="おにいちゃんコンティニュー_r1.dat"'],
+    c_args: ['-DVFSNAME="おにいちゃんコンティニュー_r1.xp3"'],
+    cpp_args: ['-DVFSNAME="おにいちゃんコンティニュー_r1.xp3"'],
     dependencies: deps,
     name_prefix: '',
 )

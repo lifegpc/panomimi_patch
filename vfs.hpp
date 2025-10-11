@@ -1,10 +1,10 @@
-#include "zip.h"
 #include <list>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <Windows.h>
 #include "str_util.h"
+#include "xp3.h"
 
 struct CaseInsensitiveHash {
     size_t operator()(const std::string& str) const {
@@ -46,14 +46,14 @@ class VFS {
         BOOL GetFileSizeEx(HANDLE hFile, PLARGE_INTEGER lpFileSize);
         DWORD SetFilePointer(HANDLE hFile, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, DWORD dwMoveMethod);
         BOOL SetFilePointerEx(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod);
-        std::unordered_map<std::string, zip_stat_t, CaseInsensitiveHash, CaseInsensitiveEqual> files;
+        std::unordered_map<std::string, FileEntry, CaseInsensitiveHash, CaseInsensitiveEqual> files;
         std::string GetBasePath();
     private:
-        bool IsInMemArchive(zip_t* archive);
+        bool IsInMemArchive(Xp3Archive* archive);
         bool IsInMemHandle(HANDLE hFile);
         std::string base_path;
-        std::list<zip_t*> archives;
-        std::unordered_set<zip_t*> inMemArchives;
+        std::list<Xp3Archive*> archives;
+        std::unordered_set<Xp3Archive*> inMemArchives;
         std::unordered_map<HANDLE, std::string> handles;
         std::unordered_map<HANDLE, std::string> inMemHandles;
 };
