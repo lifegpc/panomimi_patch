@@ -5,4 +5,4 @@ meson setup build -Ddefault_library=static -Db_vscrt=static_from_buildtype --bui
 cd build
 meson compile
 ```
-把资源分别用ZIP格式打包成 `おにいちゃんコンティニュー_r1.dat`
+把资源分别用xp3格式打包成 `おにいちゃんコンティニュー_r1.xp3`
