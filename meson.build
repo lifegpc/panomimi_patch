@@ -4,7 +4,12 @@ add_languages('c', 'cpp', required: true)
 zlib = subproject('zlib', required: true)
 utils = subproject('utils', required: true)
 detours = subproject('detours', required: true)
-xp3vfs = subproject('xp3vfs', required: true, default_options : ['zstd=false'])
+if get_option('zstd')
+    zstd = subproject('zstd', required: true)
+    xp3vfs = subproject('xp3vfs', required: true, default_options : ['zstd=true'])
+else
+    xp3vfs = subproject('xp3vfs', required: true, default_options : ['zstd=false'])
+endif
 
 zlib_dep = zlib.get_variable('zlib_dep')
 utils_dep = utils.get_variable('utils_dep')

@@ -1,0 +1,1 @@
+option('zstd', type : 'boolean', value : true, description : 'Enable zstd support in xp3vfs')
